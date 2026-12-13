@@ -1,5 +1,5 @@
 //@version=6
-indicator("VOB v6", shorttitle = "VOB v6", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 100, max_bars_back = 1000)
+indicator("VOB", shorttitle = "VOB v6", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 100, max_bars_back = 1000)
 
 // ============================== INPUTS ==============================
 g1 = "VOLUMETRIC ORDER BLOCKS"
@@ -934,4 +934,4 @@ alertcondition(ifvgEntered, "Price Enters Idle IFVG",    "Price entered an idle 
 var table wm = table.new(position.bottom_right, 1, 1, bgcolor = color.new(#000000, 100))
 
 if barstate.islast
-    table.cell(wm, 0, 0, "VOB v6", text_color = color.new(color.gray, 40), text_size = size.large, text_halign = text.align_right)
+    table.cell(wm, 0, 0, "VOB", text_color = color.new(color.gray, 40), text_size = size.large, text_halign = text.align_right)
