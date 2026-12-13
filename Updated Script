@@ -1,0 +1,937 @@
+//@version=6
+indicator("VOB v6", shorttitle = "VOB v6", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 100, max_bars_back = 1000)
+
+// ============================== INPUTS ==============================
+g1 = "VOLUMETRIC ORDER BLOCKS"
+ob_show     = input.bool(true, "Show Order Blocks", inline = "1", group = g1)
+ob_num      = input.int(5, "Count", minval = 1, maxval = 12, inline = "1", group = g1)
+ob_mit      = input.string("Absolute", "Mitigation", options = ["Absolute", "Middle"], inline = "2", group = g1)
+ob_mit_src  = input.string("Close", "Mitigation Source", options = ["Close", "Wick"], inline = "2", group = g1, tooltip = "[Close] Uses close price\n[Wick] Uses high/low")
+ob_pos      = input.string("Full", "Positioning", options = ["Full", "Accurate", "Precise"], inline = "3", group = g1, tooltip = "[Full] Whole candle\n[Accurate] Capped to 1x ATR\n[Precise] Capped to 0.5x ATR and candle body")
+ob_bull_c   = input.color(color.new(#089981, 92), "Bullish OB", inline = "4", group = g1)
+ob_bear_c   = input.color(color.new(#f23645, 92), "Bearish OB", inline = "4", group = g1)
+ob_mid      = input.bool(true, "Show Mid-Line", inline = "5", group = g1)
+ob_metric   = input.bool(true, "Show Volume Metric", inline = "5", group = g1)
+ob_bars     = input.bool(true, "Buy/Sell Activity Bars", inline = "6", group = g1)
+ob_buy_c    = input.color(color.new(#089981, 70), "Buy Vol", inline = "6", group = g1)
+ob_sell_c   = input.color(color.new(#f23645, 70), "Sell Vol", inline = "6", group = g1)
+ob_hide_ov  = input.bool(true, "Hide Overlap", inline = "7", group = g1)
+ob_ov_m     = input.string("Previous", "Overlap Method", options = ["Recent", "Previous"], inline = "7", group = g1)
+ob_len      = input.int(5, "Structure Lookback", minval = 2, inline = "8", group = g1, tooltip = "Pivot length used to detect market structure breaks")
+ob_vol_src  = input.string("Leg", "Volume Source", options = ["Leg", "Extreme Candle"], inline = "9", group = g1, tooltip = "[Leg] Sum volume from extreme candle to breakout\n[Extreme Candle] Only the extreme candle volume")
+ob_buy_m    = input.string("Candle Direction", "Buy/Sell Method", options = ["Candle Direction", "Range Weighted"], inline = "9", group = g1, tooltip = "Estimate from candle shape, not real order flow.\n[Candle Direction] close >= open = buy\n[Range Weighted] volume * (close-low)/(high-low)\nExtreme Candle volume always uses Range Weighted")
+ob_retest   = input.int(0, "Invalidate if not retested (bars)", minval = 0, inline = "10", group = g1, tooltip = "0 = disabled. Deletes OB if price has not entered the zone within N bars of creation.")
+ob_lbl_sz   = input.string(size.large, "Zone Label Size", options = [size.tiny, size.small, size.normal, size.large, size.huge], inline = "11", group = g1)
+ob_lbl_off  = input.int(22, "Label Offset (bars)", minval = 1, maxval = 100, inline = "11", group = g1, tooltip = "How many bars to the right of the zone start the label is placed")
+ob_conf     = input.bool(true, "Highlight Confluence", inline = "12", group = g1, tooltip = "Highlight OBs that overlap BOTH an unmitigated FVG and a higher-timeframe Order Block")
+ob_conf_c   = input.color(color.new(#ffeb3b, 0), "Confluence Border", inline = "12", group = g1)
+ob_conf_tf  = input.timeframe("60", "Confluence TF", inline = "13", group = g1, tooltip = "Timeframe for Order Block confluence. Ignored unless higher than the chart timeframe.")
+
+ob_sw_show   = input.bool(false, "Swing Order Blocks", inline = "14", group = g1, tooltip = "Larger order blocks, formed when price closes beyond a major swing high or low")
+ob_sw_len    = input.int(20, "Swing Length", minval = 2, maxval = 200, inline = "14", group = g1)
+ob_sw_num    = input.int(5, "Swing Count", minval = 1, maxval = 10, inline = "15", group = g1)
+ob_sw_bull_c = input.color(color.new(color.gray, 90), "Swing Bullish", inline = "15", group = g1)
+ob_sw_bear_c = input.color(color.new(color.silver, 90), "Swing Bearish", inline = "15", group = g1)
+
+ob_ctf_show   = input.bool(false, "Custom TF Order Blocks", inline = "16", group = g1, tooltip = "Always plot Order Blocks from a custom timeframe on the chart with details inside the zone")
+ob_ctf_tf     = input.timeframe("60", "Custom TF", inline = "16", group = g1)
+ob_ctf_bull_c = input.color(color.new(#089981, 85), "Custom Bull", inline = "17", group = g1)
+ob_ctf_bear_c = input.color(color.new(#f23645, 85), "Custom Bear", inline = "17", group = g1)
+
+g2 = "FAIR VALUE GAPS (FVG)"
+fvg_show      = input.bool(true, "Show Gaps", inline = "1", group = g2)
+fvg_type      = input.string("FVG", "Type", options = ["FVG", "Classic FVG", "VI", "OG"], inline = "1", group = g2, tooltip = "[FVG] Strict (directional middle candle)\n[Classic FVG] Pure 3-candle gap\n[VI] Volume Imbalance\n[OG] Opening Gap")
+fvg_num       = input.int(5, "Show Last", minval = 1, maxval = 12, inline = "2", group = g2)
+fvg_ext       = input.int(10, "Extend Gaps", minval = 0, inline = "2", group = g2)
+fvg_mit       = input.string("Middle", "Mitigation", options = ["Touch", "Middle", "Full"], inline = "3", group = g2, tooltip = "[Touch] Mitigated on entry\n[Middle] Mitigated at 50% fill (ICT Consequent Encroachment)\n[Full] Mitigated only when 100% filled")
+fvg_min_atr   = input.float(0.15, "Min Gap Size (x ATR)", minval = 0.0, step = 0.05, inline = "3", group = g2, tooltip = "Filters out tiny micro-gaps, using the ATR of the gap timeframe. Set to 0 to disable.")
+fvg_tf        = input.timeframe("", "Gap Timeframe", inline = "4", group = g2, tooltip = "Timeframe used to detect gaps. Blank or lower than the chart = chart timeframe.")
+fvg_bull_c    = input.color(color.new(#089981, 82), "Bullish FVG", inline = "5", group = g2)
+fvg_bear_c    = input.color(color.new(#f23645, 82), "Bearish FVG", inline = "5", group = g2)
+ifvg_show     = input.bool(false, "Show IFVG", inline = "6", group = g2, tooltip = "Detect chart-timeframe FVGs and invert them when price closes through the far side. Deletes automatically when mitigated.")
+ifvg_num      = input.int(10, "Max Zones", minval = 1, maxval = 12, inline = "6", group = g2)
+ifvg_ext      = input.int(30, "Extend", minval = 0, inline = "7", group = g2)
+ifvg_min_atr  = input.float(0.1, "Min Gap (x ATR)", minval = 0.0, step = 0.05, inline = "7", group = g2)
+ifvg_max_bars = input.int(100, "Remove after N bars", minval = 10, inline = "8", group = g2)
+ifvg_bull_c   = input.color(color.new(#089981, 70), "Bull IFVG", inline = "9", group = g2)
+ifvg_bear_c   = input.color(color.new(#f23645, 70), "Bear IFVG", inline = "9", group = g2)
+
+g3 = "PREMIUM / DISCOUNT ZONE"
+pd_show      = input.bool(true, "Show P/D Zone", inline = "1", group = g3)
+pd_mode      = input.string("Swing", "Range Mode", options = ["Swing", "Lookback"], inline = "0", group = g3, tooltip = "[Swing] Latest confirmed swing high and swing low\n[Lookback] Highest and lowest of the last N bars")
+pd_swing     = input.int(20, "Swing Length", minval = 2, maxval = 200, inline = "0", group = g3, tooltip = "Bars required on each side to confirm a swing point. Larger = bigger swings.")
+pd_len       = input.int(50, "Dealing Range Length", minval = 2, maxval = 1000, inline = "1", group = g3, tooltip = "Lookback mode only: number of bars used for the range high and low")
+pd_src       = input.string("Wicks", "Range Source", options = ["Wicks", "Bodies"], inline = "2", group = g3, tooltip = "[Wicks] Range uses candle highs and lows\n[Bodies] Range uses candle open/close only")
+pd_ext       = input.int(35, "Extend Right (bars)", minval = 0, maxval = 500, inline = "2", group = g3)
+pd_zone_pct  = input.float(4.0, "Zone Thickness %", minval = 0.5, maxval = 50.0, step = 0.1, inline = "3", group = g3, tooltip = "Size of the Premium and Discount bands as a % of the dealing range")
+pd_eq_pct    = input.float(3.0, "Equilibrium Thickness %", minval = 0.0, maxval = 30.0, step = 0.1, inline = "3", group = g3, tooltip = "Size of the Equilibrium band as a % of the dealing range. Centered on 50%.")
+pd_prem_from = input.float(0.0, "Premium From %", minval = 0.0, maxval = 49.0, step = 0.1, inline = "3b", group = g3, tooltip = "Premium band starts this % down from the range high (0 = at the high)")
+pd_disc_from = input.float(0.0, "Discount From %", minval = 0.0, maxval = 49.0, step = 0.1, inline = "3b", group = g3, tooltip = "Discount band starts this % up from the range low (0 = at the low)")
+pd_show_prem = input.bool(true, "Premium", inline = "4", group = g3)
+pd_show_eq   = input.bool(true, "Equilibrium", inline = "4", group = g3)
+pd_show_disc = input.bool(true, "Discount", inline = "4", group = g3)
+pd_prem_c    = input.color(color.new(#7e57c2, 75), "Premium Zone", inline = "5", group = g3)
+pd_eq_c      = input.color(color.gray, "Equilibrium", inline = "5", group = g3)
+pd_disc_c    = input.color(color.new(#2962ff, 75), "Discount Zone", inline = "5", group = g3)
+pd_border    = input.bool(false, "Show Border", inline = "6", group = g3)
+pd_lbl       = input.bool(true, "Show Labels", inline = "7", group = g3)
+pd_lbl_sz    = input.string(size.normal, "Label Size", options = [size.tiny, size.small, size.normal, size.large, size.huge], inline = "7", group = g3)
+pd_dist      = input.bool(true, "Show Distance %", inline = "8", group = g3, tooltip = "Shows how far price is from equilibrium on the Equilibrium tag")
+pd_eq_line   = input.bool(true, "Show EQ Line", inline = "9", group = g3)
+pd_line_st   = input.string("Dashed", "Line Style", options = ["Solid", "Dashed", "Dotted"], inline = "9", group = g3)
+pd_line_w    = input.int(1, "Line Width", minval = 1, maxval = 4, inline = "9", group = g3)
+
+// ============================== TYPES ==============================
+type OB
+    box   bx
+    line  ml
+    box   bb
+    box   sb
+    label lb
+    float top
+    float btm
+    int   born
+    bool  retested
+
+type Gap
+    box   bx
+    float top
+    float btm
+
+type IFVGZone
+    box   bx
+    float top
+    float btm
+    int   born
+    int   leftTime
+    int   state
+    bool  origBull
+    bool  invBull
+    bool  tapped = false
+
+// ============================== STATE ==============================
+var array<OB>  obBull   = array.new<OB>()
+var array<OB>  obBear   = array.new<OB>()
+var array<OB>  obSwBull = array.new<OB>()
+var array<OB>  obSwBear = array.new<OB>()
+var array<Gap> gapBull  = array.new<Gap>()
+var array<Gap> gapBear  = array.new<Gap>()
+var array<IFVGZone> ifvgZones = array.new<IFVGZone>()
+
+var float lastPH  = na
+var int   lastPHb = na
+var bool  phLive  = false
+var float lastPL  = na
+var int   lastPLb = na
+var bool  plLive  = false
+
+bool newBullOB   = false
+bool newBearOB   = false
+bool newBullSwOB = false
+bool newBearSwOB = false
+bool newBullFVG  = false
+bool newBearFVG  = false
+bool newBullIFVG = false
+bool newBearIFVG = false
+bool ifvgEntered = false
+
+atr14 = ta.atr(14)
+
+// ============================== HELPERS ==============================
+f_fmt(float v) =>
+    v >= 1e9 ? str.tostring(v / 1e9, "#.##") + "B" : v >= 1e6 ? str.tostring(v / 1e6, "#.##") + "M" : v >= 1e3 ? str.tostring(v / 1e3, "#.##") + "K" : str.tostring(v, "#")
+
+f_zone(bool bull, float h, float l, float o, float c, float a) =>
+    float t = h
+    float b = l
+    if bull
+        t := switch ob_pos
+            "Full"     => h
+            "Accurate" => math.min(h, l + a)
+            => math.min(h, math.max(math.min(math.max(o, c), l + 0.5 * a), l + syminfo.mintick))
+    else
+        b := switch ob_pos
+            "Full"     => l
+            "Accurate" => math.max(l, h - a)
+            => math.max(l, math.min(math.max(math.min(o, c), h - 0.5 * a), h - syminfo.mintick))
+    [t, b]
+
+f_buy_share(float h, float l, float c, float v, bool isUp) =>
+    float share = 0.5
+    if ob_buy_m == "Candle Direction" and ob_vol_src == "Leg"
+        share := isUp ? 1.0 : 0.0
+    else
+        float rng = h - l
+        share := rng > 0 ? (c - l) / rng : 0.5
+    share
+
+f_tf_label(string tf) =>
+    string t = tf == "" ? timeframe.period : tf
+    float mins = str.tonumber(t)
+    not na(mins) ? (mins >= 60 and mins % 60 == 0 ? str.tostring(int(mins / 60)) + "H" : t + "m") : t
+
+// ============================== HIGHER TIMEFRAME ORDER BLOCKS ==============================
+f_htfMit(array<float> tops, array<float> btms, bool bull, float hiPx, float loPx, float clPx) =>
+    int i = tops.size() - 1
+    while i >= 0
+        float lvl = ob_mit == "Middle" ? (tops.get(i) + btms.get(i)) / 2 : (bull ? btms.get(i) : tops.get(i))
+        float px = ob_mit_src == "Close" ? clPx : bull ? loPx : hiPx
+        if bull ? px < lvl : px > lvl
+            tops.remove(i)
+            btms.remove(i)
+        i -= 1
+
+f_htfObs() =>
+    var array<float> bullT = array.new<float>()
+    var array<float> bullB = array.new<float>()
+    var array<float> bearT = array.new<float>()
+    var array<float> bearB = array.new<float>()
+    var float hPiv = na
+    var int   hPivB = na
+    var bool  hOn = false
+    var float lPiv = na
+    var int   lPivB = na
+    var bool  lOn = false
+
+    float pivH = ta.pivothigh(high[1], ob_len, ob_len)
+    float pivL = ta.pivotlow(low[1], ob_len, ob_len)
+    float atrH = ta.atr(14)
+    float hi1 = high[1]
+    float lo1 = low[1]
+    float cl1 = close[1]
+
+    if not na(pivH)
+        hPiv  := pivH
+        hPivB := bar_index - ob_len
+        hOn   := true
+    if not na(pivL)
+        lPiv  := pivL
+        lPivB := bar_index - ob_len
+        lOn   := true
+
+    f_htfMit(bullT, bullB, true, hi1, lo1, cl1)
+    f_htfMit(bearT, bearB, false, hi1, lo1, cl1)
+
+    if hOn and cl1 > hPiv
+        hOn := false
+        int n = math.min(bar_index - hPivB, 900)
+        float ext = lo1
+        int ix = 1
+        for i = 1 to n
+            if low[i + 1] < ext
+                ext := low[i + 1]
+                ix := i + 1
+        [t, b] = f_zone(true, high[ix], low[ix], open[ix], close[ix], nz(atrH[ix], high[ix] - low[ix]))
+        bullT.push(t)
+        bullB.push(b)
+        if bullT.size() > ob_num
+            bullT.shift()
+            bullB.shift()
+
+    if lOn and cl1 < lPiv
+        lOn := false
+        int n2 = math.min(bar_index - lPivB, 900)
+        float ext2 = hi1
+        int ix2 = 1
+        for i = 1 to n2
+            if high[i + 1] > ext2
+                ext2 := high[i + 1]
+                ix2 := i + 1
+        [t2, b2] = f_zone(false, high[ix2], low[ix2], open[ix2], close[ix2], nz(atrH[ix2], high[ix2] - low[ix2]))
+        bearT.push(t2)
+        bearB.push(b2)
+        if bearT.size() > ob_num
+            bearT.shift()
+            bearB.shift()
+
+    [array.copy(bullT), array.copy(bullB), array.copy(bearT), array.copy(bearB)]
+
+bool useHtfOb = ob_conf and timeframe.in_seconds(ob_conf_tf) > timeframe.in_seconds()
+[htfBullT, htfBullB, htfBearT, htfBearB] = request.security(syminfo.tickerid, useHtfOb ? ob_conf_tf : timeframe.period, f_htfObs(), lookahead = barmerge.lookahead_on)
+
+// ============================== CUSTOM TIMEFRAME ORDER BLOCKS ==============================
+f_ctfMit(array<float> tops, array<float> btms, array<int> lefts, array<float> vols, array<float> shares, bool bull, float hiPx, float loPx, float clPx) =>
+    int i = tops.size() - 1
+    while i >= 0
+        float lvl = ob_mit == "Middle" ? (tops.get(i) + btms.get(i)) / 2 : (bull ? btms.get(i) : tops.get(i))
+        float px = ob_mit_src == "Close" ? clPx : bull ? loPx : hiPx
+        if bull ? px < lvl : px > lvl
+            tops.remove(i)
+            btms.remove(i)
+            lefts.remove(i)
+            vols.remove(i)
+            shares.remove(i)
+        i -= 1
+
+f_ctfObs() =>
+    var array<float> bT = array.new<float>()
+    var array<float> bB = array.new<float>()
+    var array<int>   bL = array.new<int>()
+    var array<float> bV = array.new<float>()
+    var array<float> bS = array.new<float>()
+    var array<float> sT = array.new<float>()
+    var array<float> sB = array.new<float>()
+    var array<int>   sL = array.new<int>()
+    var array<float> sV = array.new<float>()
+    var array<float> sS = array.new<float>()
+    var float hPiv = na
+    var int   hPivB = na
+    var bool  hOn = false
+    var float lPiv = na
+    var int   lPivB = na
+    var bool  lOn = false
+
+    if ob_ctf_show
+        float pivH = ta.pivothigh(high[1], ob_len, ob_len)
+        float pivL = ta.pivotlow(low[1], ob_len, ob_len)
+        float atrH = ta.atr(14)
+        float hi1 = high[1]
+        float lo1 = low[1]
+        float cl1 = close[1]
+
+        if not na(pivH)
+            hPiv  := pivH
+            hPivB := bar_index - ob_len
+            hOn   := true
+        if not na(pivL)
+            lPiv  := pivL
+            lPivB := bar_index - ob_len
+            lOn   := true
+
+        f_ctfMit(bT, bB, bL, bV, bS, true, hi1, lo1, cl1)
+        f_ctfMit(sT, sB, sL, sV, sS, false, hi1, lo1, cl1)
+
+        if hOn and cl1 > hPiv
+            hOn := false
+            int n = math.min(bar_index - hPivB, 900)
+            float ext = lo1
+            int ix = 1
+            for i = 1 to n
+                if low[i + 1] < ext
+                    ext := low[i + 1]
+                    ix := i + 1
+            float bv = 0.0
+            float tv = 0.0
+            if ob_vol_src == "Extreme Candle"
+                tv := volume[ix]
+                bv := tv * f_buy_share(high[ix], low[ix], close[ix], volume[ix], close[ix] >= open[ix])
+            else
+                for j = 1 to ix
+                    float sh = f_buy_share(high[j], low[j], close[j], volume[j], close[j] >= open[j])
+                    tv += volume[j]
+                    bv += volume[j] * sh
+            float share = tv > 0 ? bv / tv : 0.5
+            [t, b] = f_zone(true, high[ix], low[ix], open[ix], close[ix], nz(atrH[ix], high[ix] - low[ix]))
+            bT.push(t)
+            bB.push(b)
+            bL.push(time[ix])
+            bV.push(tv)
+            bS.push(share)
+            if bT.size() > 1
+                bT.shift()
+                bB.shift()
+                bL.shift()
+                bV.shift()
+                bS.shift()
+
+        if lOn and cl1 < lPiv
+            lOn := false
+            int n2 = math.min(bar_index - lPivB, 900)
+            float ext2 = hi1
+            int ix2 = 1
+            for i = 1 to n2
+                if high[i + 1] > ext2
+                    ext2 := high[i + 1]
+                    ix2 := i + 1
+            float bv2 = 0.0
+            float tv2 = 0.0
+            if ob_vol_src == "Extreme Candle"
+                tv2 := volume[ix2]
+                bv2 := tv2 * f_buy_share(high[ix2], low[ix2], close[ix2], volume[ix2], close[ix2] >= open[ix2])
+            else
+                for j = 1 to ix2
+                    float sh2 = f_buy_share(high[j], low[j], close[j], volume[j], close[j] >= open[j])
+                    tv2 += volume[j]
+                    bv2 += volume[j] * sh2
+            float share2 = tv2 > 0 ? bv2 / tv2 : 0.5
+            [t2, b2] = f_zone(false, high[ix2], low[ix2], open[ix2], close[ix2], nz(atrH[ix2], high[ix2] - low[ix2]))
+            sT.push(t2)
+            sB.push(b2)
+            sL.push(time[ix2])
+            sV.push(tv2)
+            sS.push(share2)
+            if sT.size() > 1
+                sT.shift()
+                sB.shift()
+                sL.shift()
+                sV.shift()
+                sS.shift()
+
+    [array.copy(bT), array.copy(bB), array.copy(bL), array.copy(bV), array.copy(bS), array.copy(sT), array.copy(sB), array.copy(sL), array.copy(sV), array.copy(sS)]
+
+[ctfBullT, ctfBullB, ctfBullL, ctfBullV, ctfBullS, ctfBearT, ctfBearB, ctfBearL, ctfBearV, ctfBearS] = request.security(syminfo.tickerid, ob_ctf_show ? ob_ctf_tf : timeframe.period, f_ctfObs(), lookahead = barmerge.lookahead_on)
+
+// ============================== CHART HELPERS ==============================
+f_del(array<OB> arr, int i) =>
+    OB o = arr.get(i)
+    box.delete(o.bx)
+    line.delete(o.ml)
+    box.delete(o.bb)
+    box.delete(o.sb)
+    label.delete(o.lb)
+    arr.remove(i)
+
+f_overlap(array<OB> arr, float top, float btm) =>
+    bool r = false
+    for o in arr
+        if btm < o.top and top > o.btm
+            r := true
+    r
+
+f_has_confluence(bool bull, float top, float btm) =>
+    bool fvgHit = false
+    array<Gap> gaps = bull ? gapBull : gapBear
+    for g in gaps
+        if math.min(top, g.top) > math.max(btm, g.btm)
+            fvgHit := true
+            break
+    bool htfHit = false
+    if fvgHit and useHtfOb
+        array<float> tops = bull ? htfBullT : htfBearT
+        array<float> btms = bull ? htfBullB : htfBearB
+        if not na(tops) and not na(btms)
+            int i = 0
+            while i < tops.size() and not htfHit
+                if math.min(top, tops.get(i)) > math.max(btm, btms.get(i))
+                    htfHit := true
+                i += 1
+    fvgHit and htfHit
+
+f_add(array<OB> arr, bool bull, int li, int tl, float top, float btm, float vol, float buyShare, bool sw) =>
+    bool ok = true
+    if ob_hide_ov
+        if ob_ov_m == "Previous"
+            if f_overlap(arr, top, btm)
+                ok := false
+        else
+            int k = arr.size() - 1
+            while k >= 0
+                OB q = arr.get(k)
+                if btm < q.top and top > q.btm
+                    f_del(arr, k)
+                k -= 1
+    if ok
+        bool conf = ob_conf and f_has_confluence(bull, top, btm)
+        color c = sw ? (bull ? ob_sw_bull_c : ob_sw_bear_c) : (bull ? ob_bull_c : ob_bear_c)
+        color border = conf ? ob_conf_c : color.new(c, 40)
+        box bx = box.new(tl, top, time, btm, xloc = xloc.bar_time, extend = extend.right, bgcolor = c, border_color = border, border_width = conf ? 2 : 1)
+        float mid = (top + btm) / 2
+        line ml = line.new(tl, mid, time, mid, xloc = xloc.bar_time, extend = extend.right, color = ob_mid ? color.new(c, 20) : na, style = line.style_dashed)
+
+        box bb = na
+        box sb = na
+        if ob_bars
+            bb := box.new(li, top, li + int(12 * buyShare), mid, bgcolor = ob_buy_c, border_color = na)
+            sb := box.new(li, mid, li + int(12 * (1 - buyShare)), btm, bgcolor = ob_sell_c, border_color = na)
+
+        int buyPct  = int(math.round(buyShare * 100))
+        int sellPct = 100 - buyPct
+        string zoneTxt = (sw ? "SWING " : "") + (bull ? "BUY ZONE" : "SELL ZONE")
+        string volTxt  = ob_metric ? " · " + f_fmt(vol) : ""
+        string confTxt = conf ? " ★" : ""
+        string txt     = zoneTxt + confTxt + volTxt + "\nEst. Buy " + str.tostring(buyPct) + "% / Sell " + str.tostring(sellPct) + "%"
+        label lb = label.new(li + ob_lbl_off + (sw ? 35 : 0), mid, txt, style = label.style_label_left, color = color.new(color.white, 100), textcolor = color.new(sw ? color.gray : bull ? #089981 : #f23645, 0), size = ob_lbl_sz, textalign = text.align_left)
+
+        arr.push(OB.new(bx, ml, bb, sb, lb, top, btm, bar_index, false))
+        while arr.size() > (sw ? ob_sw_num : ob_num)
+            f_del(arr, 0)
+    ok
+
+f_update_confluence(array<OB> arr, bool bull, bool sw) =>
+    if ob_conf
+        int i = arr.size() - 1
+        while i >= 0
+            OB o = arr.get(i)
+            bool conf = f_has_confluence(bull, o.top, o.btm)
+            color c = sw ? (bull ? ob_sw_bull_c : ob_sw_bear_c) : (bull ? ob_bull_c : ob_bear_c)
+            box.set_border_color(o.bx, conf ? ob_conf_c : color.new(c, 40))
+            box.set_border_width(o.bx, conf ? 2 : 1)
+            string current = label.get_text(o.lb)
+            string zoneTxt = bull ? "BUY ZONE" : "SELL ZONE"
+            bool hasStar = str.contains(current, "★")
+            if conf and not hasStar
+                label.set_text(o.lb, str.replace(current, zoneTxt, zoneTxt + " ★", 0))
+            else if not conf and hasStar
+                label.set_text(o.lb, str.replace(current, zoneTxt + " ★", zoneTxt, 0))
+            i -= 1
+
+f_mit(array<OB> arr, bool bull) =>
+    int i = arr.size() - 1
+    while i >= 0
+        OB o = arr.get(i)
+        float lvl = ob_mit == "Middle" ? (o.top + o.btm) / 2 : (bull ? o.btm : o.top)
+        bool hit = false
+        if ob_mit_src == "Close"
+            hit := bull ? close < lvl : close > lvl
+        else
+            hit := bull ? low < lvl : high > lvl
+        if hit
+            f_del(arr, i)
+        i -= 1
+
+f_check_retest(array<OB> arr, bool bull) =>
+    if ob_retest > 0
+        int i = arr.size() - 1
+        while i >= 0
+            OB o = arr.get(i)
+            if not o.retested
+                bool entered = bull ? (low <= o.top and high >= o.btm) : (high >= o.btm and low <= o.top)
+                if entered
+                    o.retested := true
+                else if bar_index - o.born >= ob_retest
+                    f_del(arr, i)
+            i -= 1
+
+f_gap_add(array<Gap> arr, bool bull, int tl, float top, float btm) =>
+    color c = bull ? fvg_bull_c : fvg_bear_c
+    box bx = box.new(tl, top, time, btm, xloc = xloc.bar_time, bgcolor = fvg_show ? c : na, border_color = na)
+    arr.push(Gap.new(bx, top, btm))
+    while arr.size() > fvg_num
+        Gap g = arr.shift()
+        box.delete(g.bx)
+
+f_gap_mit(array<Gap> arr, bool bull) =>
+    int i = arr.size() - 1
+    while i >= 0
+        Gap g = arr.get(i)
+        float mid = (g.top + g.btm) / 2
+        bool hit = false
+        if bull
+            hit := switch fvg_mit
+                "Touch"  => low <= g.top
+                "Middle" => low <= mid
+                "Full"   => low <= g.btm
+                => low <= mid
+        else
+            hit := switch fvg_mit
+                "Touch"  => high >= g.btm
+                "Middle" => high >= mid
+                "Full"   => high >= g.top
+                => high >= mid
+        if hit
+            box.delete(g.bx)
+            arr.remove(i)
+        i -= 1
+
+// ============================== FAIR VALUE GAPS ==============================
+bool useChart = timeframe.in_seconds(fvg_tf) <= timeframe.in_seconds()
+[rOA, rHA, rLA, rCA, rOB, rHB, rLB, rCB, rHC, rLC, rTC, rTB, rTA, rAtr] = request.security(syminfo.tickerid, useChart ? timeframe.period : fvg_tf, [open[1], high[1], low[1], close[1], open[2], high[2], low[2], close[2], high[3], low[3], time[3], time[2], time[1], ta.atr(14)[1]], lookahead = barmerge.lookahead_on)
+tAchg = ta.change(rTA)
+
+oA = useChart ? open     : rOA
+hA = useChart ? high     : rHA
+lA = useChart ? low      : rLA
+cA = useChart ? close    : rCA
+oB = useChart ? open[1]  : rOB
+hB = useChart ? high[1]  : rHB
+lB = useChart ? low[1]   : rLB
+cB = useChart ? close[1] : rCB
+hC = useChart ? high[2]  : rHC
+lC = useChart ? low[2]   : rLC
+tB = useChart ? time[1]  : rTB
+tC = useChart ? time[2]  : rTC
+gapAtr = useChart ? atr14 : rAtr
+bool fire = useChart ? true : (not na(tAchg) and tAchg != 0)
+
+if (fvg_show or ob_conf) and barstate.isconfirmed
+    f_gap_mit(gapBull, true)
+    f_gap_mit(gapBear, false)
+
+    if fire
+        bool bullG   = false
+        bool bearG   = false
+        float bTop   = na
+        float bBtm   = na
+        float sTop   = na
+        float sBtm   = na
+        int   lt     = tC
+        float minGap = fvg_min_atr > 0 ? gapAtr * fvg_min_atr : 0.0
+
+        if fvg_type == "FVG"
+            bullG := lA > hC and (lA - hC) >= minGap and cB > oB and cB > hC
+            bTop  := lA
+            bBtm  := hC
+            bearG := hA < lC and (lC - hA) >= minGap and cB < oB and cB < lC
+            sTop  := lC
+            sBtm  := hA
+            lt    := tC
+        else if fvg_type == "Classic FVG"
+            bullG := lA > hC and (lA - hC) >= minGap
+            bTop  := lA
+            bBtm  := hC
+            bearG := hA < lC and (lC - hA) >= minGap
+            sTop  := lC
+            sBtm  := hA
+            lt    := tC
+        else if fvg_type == "VI"
+            bullG := math.min(oA, cA) > math.max(oB, cB) and lA <= hB and (math.min(oA, cA) - math.max(oB, cB)) >= minGap
+            bTop  := math.min(oA, cA)
+            bBtm  := math.max(oB, cB)
+            bearG := math.max(oA, cA) < math.min(oB, cB) and hA >= lB and (math.min(oB, cB) - math.max(oA, cA)) >= minGap
+            sTop  := math.min(oB, cB)
+            sBtm  := math.max(oA, cA)
+            lt    := tB
+        else
+            bullG := lA > hB and (lA - hB) >= minGap
+            bTop  := lA
+            bBtm  := hB
+            bearG := hA < lB and (lB - hA) >= minGap
+            sTop  := lB
+            sBtm  := hA
+            lt    := tB
+
+        if bullG
+            f_gap_add(gapBull, true, lt, bTop, bBtm)
+            newBullFVG := fvg_show
+        if bearG
+            f_gap_add(gapBear, false, lt, sTop, sBtm)
+            newBearFVG := fvg_show
+
+if fvg_show and barstate.islast
+    int barMs = nz(timeframe.in_seconds() * 1000, time - time[1])
+    int rt = time + fvg_ext * barMs
+    for g in gapBull
+        box.set_right(g.bx, rt)
+    for g in gapBear
+        box.set_right(g.bx, rt)
+
+// ============================== VOLUMETRIC ORDER BLOCKS ==============================
+f_break(array<OB> arr, bool bull, int pivBar, bool sw) =>
+    int n = math.min(bar_index - pivBar, 900)
+    float ext = bull ? low : high
+    int ix = 0
+    for i = 1 to n
+        if bull ? low[i] < ext : high[i] > ext
+            ext := bull ? low[i] : high[i]
+            ix := i
+    float bv = 0.0
+    float tv = 0.0
+    if ob_vol_src == "Extreme Candle"
+        tv := volume[ix]
+        bv := tv * f_buy_share(high[ix], low[ix], close[ix], volume[ix], close[ix] >= open[ix])
+    else
+        for j = 0 to ix
+            float sh = f_buy_share(high[j], low[j], close[j], volume[j], close[j] >= open[j])
+            tv += volume[j]
+            bv += volume[j] * sh
+    float share = tv > 0 ? bv / tv : 0.5
+    float a = nz(atr14[ix], high[ix] - low[ix])
+    [zt, zb] = f_zone(bull, high[ix], low[ix], open[ix], close[ix], a)
+    f_add(arr, bull, bar_index - ix, time[ix], zt, zb, tv, share, sw)
+
+ph = ta.pivothigh(high, ob_len, ob_len)
+pl = ta.pivotlow(low, ob_len, ob_len)
+
+if not na(ph)
+    lastPH  := ph
+    lastPHb := bar_index - ob_len
+    phLive  := true
+if not na(pl)
+    lastPL  := pl
+    lastPLb := bar_index - ob_len
+    plLive  := true
+
+if ob_show and barstate.isconfirmed
+    f_mit(obBull, true)
+    f_mit(obBear, false)
+    f_update_confluence(obBull, true, false)
+    f_update_confluence(obBear, false, false)
+    f_check_retest(obBull, true)
+    f_check_retest(obBear, false)
+
+    if phLive and close > lastPH
+        phLive := false
+        newBullOB := f_break(obBull, true, lastPHb, false)
+
+    if plLive and close < lastPL
+        plLive := false
+        newBearOB := f_break(obBear, false, lastPLb, false)
+
+// ============================== SWING ORDER BLOCKS ==============================
+float majPH = ta.pivothigh(high, ob_sw_len, ob_sw_len)
+float majPL = ta.pivotlow(low, ob_sw_len, ob_sw_len)
+var float majHi = na
+var int   majHiB = na
+var bool  majHiLive = false
+var float majLo = na
+var int   majLoB = na
+var bool  majLoLive = false
+
+if not na(majPH)
+    majHi     := majPH
+    majHiB    := bar_index - ob_sw_len
+    majHiLive := true
+if not na(majPL)
+    majLo     := majPL
+    majLoB    := bar_index - ob_sw_len
+    majLoLive := true
+
+if ob_sw_show and barstate.isconfirmed
+    f_mit(obSwBull, true)
+    f_mit(obSwBear, false)
+    f_update_confluence(obSwBull, true, true)
+    f_update_confluence(obSwBear, false, true)
+    f_check_retest(obSwBull, true)
+    f_check_retest(obSwBear, false)
+
+    if majHiLive and close > majHi
+        majHiLive := false
+        newBullSwOB := f_break(obSwBull, true, majHiB, true)
+
+    if majLoLive and close < majLo
+        majLoLive := false
+        newBearSwOB := f_break(obSwBear, false, majLoB, true)
+
+// ============================== DRAW CUSTOM TF ORDER BLOCKS ==============================
+var array<box>  ctfBoxes = array.new<box>()
+var array<line> ctfLines = array.new<line>()
+
+if barstate.islast
+    for bx in ctfBoxes
+        box.delete(bx)
+    for ln in ctfLines
+        line.delete(ln)
+    ctfBoxes.clear()
+    ctfLines.clear()
+
+    if ob_ctf_show
+        string tfTag = f_tf_label(ob_ctf_tf)
+
+        if not na(ctfBullT) and ctfBullT.size() > 0
+            for i = 0 to ctfBullT.size() - 1
+                float top = ctfBullT.get(i)
+                float btm = ctfBullB.get(i)
+                int   lt  = ctfBullL.get(i)
+                float vol = ctfBullV.get(i)
+                int   bPct = int(math.round(ctfBullS.get(i) * 100))
+                string volTxt = ob_metric ? " · " + f_fmt(vol) : ""
+                string txt = tfTag + " BUY OB" + volTxt + "\nEst. Buy " + str.tostring(bPct) + "% / Sell " + str.tostring(100 - bPct) + "%"
+                ctfBoxes.push(box.new(lt, top, time, btm, xloc = xloc.bar_time, extend = extend.right, bgcolor = ob_ctf_bull_c, border_color = color.new(ob_ctf_bull_c, 20), border_width = 1, text = txt, text_color = color.new(ob_ctf_bull_c, 0), text_size = ob_lbl_sz, text_halign = text.align_right, text_valign = text.align_center))
+                if ob_mid
+                    float mid = (top + btm) / 2
+                    ctfLines.push(line.new(lt, mid, time, mid, xloc = xloc.bar_time, extend = extend.right, color = color.new(ob_ctf_bull_c, 20), style = line.style_dashed))
+
+        if not na(ctfBearT) and ctfBearT.size() > 0
+            for i = 0 to ctfBearT.size() - 1
+                float top = ctfBearT.get(i)
+                float btm = ctfBearB.get(i)
+                int   lt  = ctfBearL.get(i)
+                float vol = ctfBearV.get(i)
+                int   bPct = int(math.round(ctfBearS.get(i) * 100))
+                string volTxt = ob_metric ? " · " + f_fmt(vol) : ""
+                string txt = tfTag + " SELL OB" + volTxt + "\nEst. Buy " + str.tostring(bPct) + "% / Sell " + str.tostring(100 - bPct) + "%"
+                ctfBoxes.push(box.new(lt, top, time, btm, xloc = xloc.bar_time, extend = extend.right, bgcolor = ob_ctf_bear_c, border_color = color.new(ob_ctf_bear_c, 20), border_width = 1, text = txt, text_color = color.new(ob_ctf_bear_c, 0), text_size = ob_lbl_sz, text_halign = text.align_right, text_valign = text.align_center))
+                if ob_mid
+                    float mid = (top + btm) / 2
+                    ctfLines.push(line.new(lt, mid, time, mid, xloc = xloc.bar_time, extend = extend.right, color = color.new(ob_ctf_bear_c, 20), style = line.style_dashed))
+
+// ============================== IFVG STATE MACHINE ==============================
+if ifvg_show
+    int barMs = nz(timeframe.in_seconds() * 1000, time - time[1])
+    int rightT = time + ifvg_ext * barMs
+    float minGap = atr14 * ifvg_min_atr
+
+    if barstate.isconfirmed
+        bool bullFvg = not na(high[2]) and low > high[2] and (low - high[2]) >= minGap
+        bool bearFvg = not na(low[2]) and high < low[2] and (low[2] - high) >= minGap
+
+        if bullFvg
+            ifvgZones.unshift(IFVGZone.new(na, low, high[2], bar_index, time[2], 0, true, false))
+        if bearFvg
+            ifvgZones.unshift(IFVGZone.new(na, low[2], high, bar_index, time[2], 0, false, false))
+
+    int i = ifvgZones.size() - 1
+    while i >= 0
+        IFVGZone z = ifvgZones.get(i)
+        bool remove = false
+
+        if bar_index - z.born > ifvg_max_bars
+            remove := true
+
+        if not remove and barstate.isconfirmed
+            if z.state == 0
+                if z.origBull and close < z.btm
+                    z.state := 1
+                    z.invBull := false
+                    newBearIFVG := true
+                    z.bx := box.new(z.leftTime, z.top, rightT, z.btm, xloc = xloc.bar_time, bgcolor = ifvg_bear_c, border_color = na, text = "Bear IFVG", text_color = color.new(ifvg_bear_c, 0), text_size = size.tiny, text_halign = text.align_left)
+                else if not z.origBull and close > z.top
+                    z.state := 1
+                    z.invBull := true
+                    newBullIFVG := true
+                    z.bx := box.new(z.leftTime, z.top, rightT, z.btm, xloc = xloc.bar_time, bgcolor = ifvg_bull_c, border_color = na, text = "Bull IFVG", text_color = color.new(ifvg_bull_c, 0), text_size = size.tiny, text_halign = text.align_left)
+                else if bar_index > z.born
+                    float lvl = fvg_mit == "Touch" ? (z.origBull ? z.top : z.btm) : fvg_mit == "Full" ? (z.origBull ? z.btm : z.top) : (z.top + z.btm) / 2
+                    if z.origBull ? low <= lvl : high >= lvl
+                        z.tapped := true
+                    if z.tapped and (z.origBull ? close > z.top : close < z.btm)
+                        remove := true
+            else
+                // Delete immediately when mitigated or invalidated
+                if low <= z.top and high >= z.btm
+                    ifvgEntered := true
+                    remove := true
+                else if z.invBull ? close < z.btm : close > z.top
+                    remove := true
+
+        if remove
+            box.delete(z.bx)
+            ifvgZones.remove(i)
+        else if not na(z.bx) and barstate.islast
+            box.set_right(z.bx, rightT)
+        i -= 1
+
+    int inverted = 0
+    int pending = 0
+    int k = 0
+    while k < ifvgZones.size()
+        IFVGZone q = ifvgZones.get(k)
+        bool drop = false
+        if q.state == 0
+            pending += 1
+            drop := pending > 100
+        else
+            inverted += 1
+            drop := inverted > ifvg_num
+        if drop
+            box.delete(q.bx)
+            ifvgZones.remove(k)
+        else
+            k += 1
+
+// ============================== PREMIUM / DISCOUNT ZONE ==============================
+float pdSrcHi = pd_src == "Wicks" ? high : math.max(open, close)
+float pdSrcLo = pd_src == "Wicks" ? low : math.min(open, close)
+
+// Lookback range
+float lbHi = ta.highest(pdSrcHi, pd_len)
+float lbLo = ta.lowest(pdSrcLo, pd_len)
+int lbLeftT = nz(time[pd_len - 1], time)
+
+// Swing range: latest confirmed swing points, stretched if price trades beyond them
+float swPH = ta.pivothigh(pdSrcHi, pd_swing, pd_swing)
+float swPL = ta.pivotlow(pdSrcLo, pd_swing, pd_swing)
+int swPivT = time[pd_swing]
+var float swHi = na
+var float swLo = na
+var int swHiT = na
+var int swLoT = na
+
+if not na(swPH)
+    swHi := swPH
+    swHiT := swPivT
+if not na(swPL)
+    swLo := swPL
+    swLoT := swPivT
+if na(swHi) or pdSrcHi > swHi
+    swHi := pdSrcHi
+    swHiT := time
+if na(swLo) or pdSrcLo < swLo
+    swLo := pdSrcLo
+    swLoT := time
+
+bool useSwing = pd_mode == "Swing"
+float rngHi = useSwing ? swHi : lbHi
+float rngLo = useSwing ? swLo : lbLo
+int premLeftT = useSwing ? swHiT : lbLeftT
+int discLeftT = useSwing ? swLoT : lbLeftT
+
+var box   pBox = box.new(na, na, na, na, xloc = xloc.bar_time, bgcolor = pd_prem_c, border_color = na)
+var box   dBox = box.new(na, na, na, na, xloc = xloc.bar_time, bgcolor = pd_disc_c, border_color = na)
+var box   qBox = box.new(na, na, na, na, xloc = xloc.bar_time, bgcolor = color.new(pd_eq_c, 80), border_color = na)
+var line  eqL  = line.new(na, na, na, na, xloc = xloc.bar_time, color = pd_eq_c, style = line.style_dashed, width = 1)
+
+var label pLbl = label.new(na, na, "Premium", xloc = xloc.bar_time, style = label.style_label_down, color = color.new(color.white, 100), textcolor = color.new(pd_prem_c, 0), size = size.normal)
+var label dLbl = label.new(na, na, "Discount", xloc = xloc.bar_time, style = label.style_label_up, color = color.new(color.white, 100), textcolor = color.new(pd_disc_c, 0), size = size.normal)
+var label eLbl = label.new(na, na, "Equilibrium", xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100), textcolor = pd_eq_c, size = size.normal)
+
+if barstate.islast
+    if pd_show and not na(rngHi) and not na(rngLo) and rngHi > rngLo
+        int barMs = nz(timeframe.in_seconds() * 1000, time - time[1])
+        int rightT = time + pd_ext * barMs
+        int pdLeftT = math.min(premLeftT, discLeftT)
+        int midT   = int(math.avg(pdLeftT, rightT))
+        float hi  = rngHi
+        float lo  = rngLo
+        float rng = hi - lo
+        float eq  = (hi + lo) / 2
+
+        float premTop = hi - rng * pd_prem_from / 100
+        float premBtm = premTop - rng * pd_zone_pct / 100
+        float discBtm = lo + rng * pd_disc_from / 100
+        float discTop = discBtm + rng * pd_zone_pct / 100
+        float eqHalf  = rng * pd_eq_pct / 200
+        bool showEqBand = pd_show_eq and pd_eq_pct > 0
+
+        box.set_lefttop(pBox, premLeftT, premTop)
+        box.set_rightbottom(pBox, rightT, premBtm)
+        box.set_bgcolor(pBox, pd_show_prem ? pd_prem_c : na)
+        box.set_border_color(pBox, pd_border and pd_show_prem ? color.new(pd_prem_c, 40) : na)
+
+        box.set_lefttop(dBox, discLeftT, discTop)
+        box.set_rightbottom(dBox, rightT, discBtm)
+        box.set_bgcolor(dBox, pd_show_disc ? pd_disc_c : na)
+        box.set_border_color(dBox, pd_border and pd_show_disc ? color.new(pd_disc_c, 40) : na)
+
+        box.set_lefttop(qBox, pdLeftT, eq + eqHalf)
+        box.set_rightbottom(qBox, rightT, eq - eqHalf)
+        box.set_bgcolor(qBox, showEqBand ? color.new(pd_eq_c, 80) : na)
+        box.set_border_color(qBox, pd_border and showEqBand ? color.new(pd_eq_c, 40) : na)
+
+        line.set_xy1(eqL, pdLeftT, eq)
+        line.set_xy2(eqL, rightT, eq)
+        line.set_color(eqL, pd_eq_line and pd_show_eq ? pd_eq_c : na)
+        line.set_style(eqL, pd_line_st == "Solid" ? line.style_solid : pd_line_st == "Dotted" ? line.style_dotted : line.style_dashed)
+        line.set_width(eqL, pd_line_w)
+
+        label.set_xy(pLbl, midT, premTop)
+        label.set_text(pLbl, pd_lbl and pd_show_prem ? "Premium" : "")
+        label.set_size(pLbl, pd_lbl_sz)
+
+        label.set_xy(dLbl, midT, discBtm)
+        label.set_text(dLbl, pd_lbl and pd_show_disc ? "Discount" : "")
+        label.set_size(dLbl, pd_lbl_sz)
+
+        label.set_xy(eLbl, rightT, eq)
+        float eqDist = math.abs((eq - close) / close) * 100
+        string eqTxt = pd_dist ? "Equilibrium (" + str.tostring(math.round(eqDist, 1)) + "%)" : "Equilibrium"
+        label.set_text(eLbl, pd_lbl and pd_show_eq ? eqTxt : "")
+        label.set_size(eLbl, pd_lbl_sz)
+    else
+        box.set_bgcolor(pBox, na)
+        box.set_bgcolor(dBox, na)
+        box.set_bgcolor(qBox, na)
+        box.set_border_color(pBox, na)
+        box.set_border_color(dBox, na)
+        box.set_border_color(qBox, na)
+        line.set_color(eqL, na)
+        label.set_text(pLbl, "")
+        label.set_text(dLbl, "")
+        label.set_text(eLbl, "")
+
+// ============================== ALERTS ==============================
+alertcondition(newBullOB,   "Bullish Order Block",       "New Bullish Order Block")
+alertcondition(newBearOB,   "Bearish Order Block",       "New Bearish Order Block")
+alertcondition(newBullSwOB, "Bullish Swing Order Block", "New Bullish Swing Order Block")
+alertcondition(newBearSwOB, "Bearish Swing Order Block", "New Bearish Swing Order Block")
+alertcondition(newBullFVG,  "Bullish FVG",               "New Bullish FVG")
+alertcondition(newBearFVG,  "Bearish FVG",               "New Bearish FVG")
+alertcondition(newBullIFVG, "Bullish IFVG Formed",       "Bullish IFVG formed")
+alertcondition(newBearIFVG, "Bearish IFVG Formed",       "Bearish IFVG formed")
+alertcondition(ifvgEntered, "Price Enters Idle IFVG",    "Price entered an idle IFVG")
+
+// ============================== WATERMARK ==============================
+var table wm = table.new(position.bottom_right, 1, 1, bgcolor = color.new(#000000, 100))
+
+if barstate.islast
+    table.cell(wm, 0, 0, "VOB v6", text_color = color.new(color.gray, 40), text_size = size.large, text_halign = text.align_right)
